@@ -1,29 +1,82 @@
 ---
-id: ARCH-001
-type: ARCH
-layer: System
+id: ARCH-EMAIL-001
+type: knowledge
+layer: architecture
+title: Pila Tecnológica y Arquitectura del Sistema de Lectura de Correos
 status: draft
-confidence: high
+confidence: medium
+version: "0.1.0"
+owner: equipo-mantenimiento
+domain: email-processing
+tags: [gmail, python, pipeline, arquitectura]
 dependencies: []
 ---
 
-# ARCH-001: Pila Tecnológica y Patrones Base
+# ARCH-EMAIL-001: Pila Tecnológica y Arquitectura del Sistema
 
-## Intent
-Definir las tecnologías fundamentales y las decisiones arquitectónicas clave para construir el sistema de "Lectura de Correos", estableciendo una base sólida para la integración con Gmail y la orquestación de agentes de inteligencia artificial de forma segura y mantenible.
+## Overview
 
-## Definition
-1. **Lenguaje Base**: El proyecto se desarrollará principalmente en Python debido a su ecosistema avanzado para Inteligencia Artificial y automatización.
-2. **Integración con Fuentes de Datos**:
-   - Se utilizará la API oficial de Gmail para la ingesta de correos, asegurando un uso adecuado de tokens (OAuth2).
-   - Se implementarán interfaces (adaptadores) si es necesario consumir mensajes de una base de datos de negocio.
-3. **Persistencia de Estados**: Se utilizará una base de datos relacional para el manejo del estado de las operaciones de negocio y la trazabilidad de qué correos ya fueron procesados o respondidos.
-4. **Arquitectura de Agentes IA**:
-   - Se estructurará al agente encargado de redacción y lectura en base a un framework como RAG / LangChain / LlamaIndex / AutoGen (por definirse en capa más baja) asegurando que sus *prompts* estén estrictamente inyectados desde el Domain.
-5. **Separación de Responsabilidades**:
-   - Un pipeline modular: `Ingesta -> Filtrado -> Generación de Correos -> Informe Diario`.
+Sistema de procesamiento automatizado de correos electrónicos para el equipo de mantenimiento de MAPFRE - TRAMES. Las cadenas JCL de múltiples sistemas de negocio (CAS, SIP, CICOS, GESCOL, TVP, entre otros) envían correos de estado a una cuenta centralizada de Gmail. Actualmente este procesamiento se realiza de forma manual.
+
+## Components
+
+### 1. Módulo de Ingesta (`ingesta/`)
+- **Tecnología**: Python + Gmail API (google-api-python-client)
+- **Responsabilidad**: Conectarse a Gmail vía OAuth2, extraer correos del día, persistirlos en crudo para procesamiento posterior.
+- **Patrón**: Adaptador (Puerto/Adaptador) — la fuente de datos (Gmail) se abstrae detrás de una interfaz para facilitar testing y posibles fuentes alternativas.
+
+### 2. Módulo de Clasificación (`clasificacion/`)
+- **Tecnología**: Python (motor de reglas basado en la tabla de mapeo Asunto → Cadena → Estado)
+- **Responsabilidad**: Aplicar reglas de matching sobre el campo `subject` de cada correo para determinar la cadena JCL de origen y su estado (OK / NOTOK / INC).
+- **Patrón**: Strategy — las reglas de clasificación se cargan desde una fuente configurable (inicialmente archivo, potencialmente BD).
+
+### 3. Módulo de Generación de Correos (`generacion/`)
+- **Tecnología**: Python + LLM (por definir framework: LangChain / API directa de Gemini/Claude)
+- **Responsabilidad**: Redactar correos de respuesta o resumen basándose en los Correos Clave identificados y los estados extraídos.
+- **Patrón**: Template + IA — los prompts del agente IA siempre se inyectan desde las specs de dominio (DOM).
+
+### 4. Módulo de Informe Diario (`informe/`)
+- **Tecnología**: Python + LLM
+- **Responsabilidad**: Consolidar todos los estados del día y generar un informe ejecutivo para el equipo.
+
+### 5. Persistencia (`persistencia/`)
+- **Tecnología**: Base de datos relacional (SQLite para desarrollo, PostgreSQL para producción — pendiente ADR)
+- **Responsabilidad**: Almacenar correos procesados, estados, reglas de clasificación, historial de informes.
+
+## Dependencies
+
+```
+Gmail (cuenta centralizada)
+    │
+    ▼
+[1. Ingesta] ──OAuth2──▶ Gmail API
+    │
+    ▼
+[5. Persistencia] ◄── almacena correos en crudo
+    │
+    ▼
+[2. Clasificación] ──lee reglas──▶ Tabla de Mapeo (Asunto→Cadena→Estado)
+    │
+    ├── OK ──────▶ registro silencioso
+    ├── NOTOK ───▶ [3. Generación de Correos]
+    └── INC ─────▶ [3. Generación de Correos] (prioridad alta)
+                        │
+                        ▼
+                  [4. Informe Diario] ──▶ Equipo
+```
+
+## Integration Points
+
+| Sistema externo       | Protocolo     | Credenciales         | Rate Limits conocidos       |
+|-----------------------|---------------|----------------------|-----------------------------|
+| Gmail API             | REST / OAuth2 | Service Account o App credentials | 250 quota units/seg, 1.5M/día |
+| LLM (por definir)    | REST API      | API Key              | Depende del proveedor       |
+| Cadenas JCL (TRAMES) | Email (pasivo) | N/A — solo recibimos | N/A                         |
 
 ## Acceptance Criteria
-- [ ] Todo nuevo componente tecnológico se justifica mediante un ADR en `specs/governance/adrs`.
-- [ ] La conexión inicial con Gmail se abstrae detrás de un puerto (interface), sin estar hardcodeada en el dominio.
-- [ ] Las reglas técnicas de invocación de IA siempre respetan los límites de rate (rate limits) y reintentos (retry policies).
+
+- [ ] Todo nuevo componente tecnológico se justifica mediante un ADR en `specs/governance/adrs/`.
+- [ ] La conexión con Gmail se abstrae detrás de un puerto (interface), sin estar hardcodeada en el dominio.
+- [ ] Las reglas de clasificación son configurables y versionadas, no hardcodeadas en código.
+- [ ] Las invocaciones a LLM respetan rate limits e implementan retry con backoff exponencial.
+- [ ] El pipeline soporta ejecución en seco (dry-run) para testing sin enviar correos reales.
